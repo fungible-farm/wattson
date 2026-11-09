@@ -1,0 +1,12 @@
+{
+ "M1": {"metrics": ["dispatchload_cleared_energy_mwh"], "group_by": ["duid__stationid"], "where": "", "order_by": ["-dispatchload_cleared_energy_mwh"], "limit": 1},
+ "M2": {"inexpressible": "needs a row-level predicate on the TOTALCLEARED value (positive in at least one interval) before counting distinct DUIDs; TOTALCLEARED is modelled as measures only, and MetricFlow filters on dimensions, not on measure values; adding a per-question dimension/measure was disallowed"},
+ "M3": {"metrics": ["dispatchload_cleared_energy_mwh"], "group_by": ["duid__regionid"], "where": "", "order_by": ["-dispatchload_cleared_energy_mwh"], "limit": 1},
+ "M4": {"inexpressible": "compares the NSW1 price with the VIC1 price in the same interval and the interconnector flow in that interval: a row-level cross-table, cross-region comparison; MetricFlow metrics aggregate per group and cannot compare two region values per interval or filter on them"},
+ "M5": {"metrics": ["dispatchregionsum_netinterchange_avg"], "group_by": ["region__regionid"], "where": "", "order_by": ["-dispatchregionsum_netinterchange_avg"], "limit": 1},
+ "M6": {"metrics": ["dispatchinterconnectorres_mwlosses_avg"], "group_by": ["interconnector__interconnectorid"], "where": "", "order_by": ["-dispatchinterconnectorres_mwlosses_avg"], "limit": 1},
+ "M7": {"inexpressible": "two-step: first find the interval of the highest SA1 price (an argmax over time), then rank units within that interval; MetricFlow has no sub-query or argmax-then-filter, and a where clause cannot reference a computed interval"},
+ "M8": {"inexpressible": "needs a ranking sub-query (top five units by net energy) and a ratio of that subset to the regional total; MetricFlow ratio metrics divide two metrics over the same filter, they cannot define the numerator subset by rank"},
+ "M9": {"inexpressible": "sums NETINTERCHANGE across regions per interval, then counts intervals whose absolute sum exceeds 50: a filter on an aggregated value (HAVING) over a derived per-interval grouping; MetricFlow filters on dimensions, not on metric values"},
+ "M10": {"metrics": ["dudetailsummary_duid_distinct_count"], "group_by": ["station__stationid"], "where": "", "order_by": ["-dudetailsummary_duid_distinct_count", "station__stationid"], "limit": 1}
+}

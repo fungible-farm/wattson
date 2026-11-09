@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import urllib.request
 
@@ -106,9 +107,18 @@ def answer(question):
     try:
         spec = ask(question)
     except Exception as e:  # noqa: BLE001
-        return dict(rows=None, query="", calls=1, note=f"model/parse error: {type(e).__name__}: {e}"[:300])
+        return dict(rows=None, query="", calls=1, note=f"model/parse error: {type(e).__name__}: {e}"[:300], stage="plan")
     if "cannot_answer" in spec:
-        return dict(rows=None, query=json.dumps(spec), calls=1, note="CANNOT_ANSWER: " + str(spec["cannot_answer"])[:280])
+        return dict(rows=None, query=json.dumps(spec), calls=1, note="CANNOT_ANSWER: " + str(spec["cannot_answer"])[:280], stage="plan")
+    out = run_spec(spec)
+    out["calls"] = 1
+    return out
+
+
+def run_spec(spec):
+    """Validate a MetricFlow query spec against the semantic model, then compile (--explain) and execute it in the container. No model call."""
+    if "inexpressible" in spec:
+        return dict(rows=None, query=json.dumps(spec), calls=0, note="inexpressible: " + str(spec["inexpressible"])[:280], stage="represent")
     metrics, group_by, order = list(spec.get("metrics") or []), list(spec.get("group_by") or []), list(spec.get("order_by") or [])
     where, limit = (spec.get("where") or "").strip(), spec.get("limit")
     bad = [m for m in metrics if m not in METRICS] + [g for g in group_by if not valid_dim(g)]
@@ -119,28 +129,26 @@ def answer(question):
         if not valid_dim(name):
             bad.append(name)
     if not metrics or bad:
-        return dict(rows=None, query=json.dumps(spec), calls=1, note="rejected by semantic-model validation, unknown/invalid names: " + ", ".join(map(str, bad or ["no metrics"])))
-    if re.search(r"(?i)\b(drop|delete|insert|update|alter|create|attach|copy)\b", where):
-        return dict(rows=None, query=json.dumps(spec), calls=1, note="rejected: where clause contains a write keyword")
+        return dict(rows=None, query=json.dumps(spec), calls=0, note="rejected by semantic-model validation, unknown/invalid names: " + ", ".join(map(str, bad or ["no metrics"])), stage="represent")
+    if re.search(r"(?i)(;|--|/\*|\b(drop|delete|insert|update|alter|create|attach|copy|truncate)\b)", where):
+        return dict(rows=None, query=json.dumps(spec), calls=0, note="rejected: where clause contains a statement separator, comment or write keyword", stage="represent")
     parts = ["--metrics " + ",".join(metrics)]
     if group_by:
         parts.append("--group-by " + ",".join(group_by))
     if where:
-        parts.append("--where " + json.dumps(where))  # JSON string is a valid double-quoted shell string for these characters
+        parts.append("--where " + shlex.quote(where))
     if order:
         parts.append("--order " + ",".join(order))
     if isinstance(limit, int) and limit > 0:
         parts.append(f"--limit {limit}")
     args = " ".join(parts)
     ex = mf("query " + args + " --explain")
-    sql = ex.stdout
-    m = re.search(r"\n\n(SELECT.*|WITH.*)$", sql, re.S)
-    sql = (m.group(1) if m else sql).strip()
-    audit = "mf query " + args + "\n" + sql
-    if ex.returncode or "ERROR" in ex.stdout + ex.stderr and not m:
-        return dict(rows=None, query=audit, calls=1, note=("mf error: " + (ex.stdout + ex.stderr))[-300:])
-    r = mf("query " + args + " --csv /tmp/out.csv >/dev/null 2>&1; cat /tmp/out.csv; rm -f /tmp/out.csv")
+    m = re.search(r"\n\n(SELECT.*|WITH.*)$", ex.stdout, re.S)
+    audit = "mf query " + args + "\n" + ((m.group(1) if m else ex.stdout).strip())
+    if ex.returncode or not m:
+        return dict(rows=None, query=audit, calls=0, note=("mf compile error: " + ex.stdout + ex.stderr)[-300:], stage="compile")
+    r = mf("query " + args + " --csv /tmp/out.csv >/tmp/out.log 2>&1; cat /tmp/out.csv; rm -f /tmp/out.csv")
     out = list(csv.reader(io.StringIO(r.stdout)))
     if len(out) < 2:
-        return dict(rows=None, query=audit, calls=1, note="mf returned no rows")
-    return dict(rows=[[num(v) for v in row] for row in out[1:]], query=audit, calls=1, note="")
+        return dict(rows=None, query=audit, calls=0, note="mf returned no rows", stage="execute")
+    return dict(rows=[[num(v) for v in row] for row in out[1:]], query=audit, calls=0, note="", stage=None)
