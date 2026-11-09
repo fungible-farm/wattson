@@ -16,6 +16,7 @@ IMAGE = os.environ.get("BSL_IMAGE", "localhost/wattson-bsl:local")
 RUN = ["podman", "run", "--rm", "-i", "--network=none", "--userns=keep-id:uid=1000,gid=1000",
        "-v", f"{os.path.join(REPO, 'out', 'nemosis')}:/nemosis:ro,z", IMAGE]
 DESC = None
+LAST_FINISH = None
 PROMPT = ""  # fixed prompt = HEAD + generated model description; set by setup()
 
 # Model-level descriptions come from the BSL objects; this text only explains the reply format.
@@ -54,9 +55,12 @@ def setup():
 
 
 def _ask(messages):
-    body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")), "max_tokens": 3000, "messages": messages}).encode()
+    body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")), "max_tokens": 8000, "messages": messages}).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", data=body, headers={"content-type": "application/json"})
-    return json.load(urllib.request.urlopen(req, timeout=280))["choices"][0]["message"].get("content") or ""
+    choice = json.load(urllib.request.urlopen(req, timeout=280))["choices"][0]
+    global LAST_FINISH
+    LAST_FINISH = choice.get("finish_reason")
+    return choice["message"].get("content") or ""
 
 
 def _parse(text):
@@ -87,7 +91,7 @@ def answer(question):
         except ValueError:
             spec = None
         if not isinstance(spec, dict):
-            return dict(rows=None, query="", calls=calls, note="unparseable reply: " + text.strip()[:200])
+            return dict(rows=None, query="", calls=calls, note=f"unparseable/empty reply (finish_reason={LAST_FINISH}): " + text.strip()[:200])
         if "cannot_answer" in spec:
             return dict(rows=None, query=json.dumps(spec), calls=calls, note="cannot_answer: " + str(spec["cannot_answer"])[:300])
         res = json.loads(_podman(["query"], json.dumps(spec)))
