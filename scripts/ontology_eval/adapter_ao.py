@@ -15,6 +15,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(REPO, "scripts"))
 import demo_timeseries_ao as ao  # noqa: E402
 
+PROMPT = "(none: Auto Ontology builds its own prompts server-side; AO pinned 2a24f5d; EVAL_SEED cannot be sent, ChatNVIDIA calls are made inside the backend)"
 BACKEND = ao.BACKEND
 CALL_RE = re.compile(r"POST /v1/chat/completions|chat/completions")
 
@@ -32,9 +33,28 @@ def setup():
         time.sleep(10)
 
 
-def count_calls(since):
-    out = subprocess.run(["podman", "logs", "--since", since, "auto-ontology-backend"], capture_output=True, text=True).stdout
-    return len(re.findall(r"HTTP Request: POST .*chat/completions|LLM call", out))
+def backend_log(since):
+    return subprocess.run(["podman", "logs", "--since", since, "auto-ontology-backend"], capture_output=True, text=True)
+
+
+def count_calls(log):
+    # one "Retryable/Unexpected" or successful model request is not logged per call by AO; count agent-node LLM invocations instead
+    return len(re.findall(r"Executing agent: (?:question_intent|question_extraction|candidate_preparation|evidence_refinement|sql_from_semantic|sql_validation|sql_repair)\b", log))
+
+
+def stage_of(log, ok):
+    """Failing AO stage read from the backend log: plan = intent/extraction, represent = no semantic candidates, compile = SQL generation, execute = DB error."""
+    if ok:
+        return None
+    if re.search(r"Question extraction (returned None|failed)|LLM returned None for Question", log):
+        return "plan"
+    if re.search(r"sql_from_semantic.*(LLM returned None|structured output failed)|unconstructable", log):
+        return "compile"
+    if re.search(r"No candidates|0 candidate|no tables", log, re.I):
+        return "represent"
+    if re.search(r"execution (failed|error)|psycopg.errors|SQL error", log, re.I):
+        return "execute"
+    return "compile"
 
 
 def rows_from(answer):
@@ -69,9 +89,11 @@ def answer(question):
                     result = event
     except (urllib.error.URLError, OSError) as e:
         errors.append(f"{type(e).__name__}: {e}")
-    calls = count_calls(since)
+    log = backend_log(since); log = log.stdout + log.stderr
+    calls = count_calls(log)
     if result is None:
-        return dict(rows=None, query="", calls=calls, note=f"steps={steps} " + ("; ".join(errors) or "no result event"))
+        return dict(rows=None, query="", calls=calls, stage=stage_of(log, False), note=f"steps={steps} " + ("; ".join(errors) or "no result event"))
     a = result.get("answer", result)
-    return dict(rows=rows_from(a), query=a.get("sql_code") or "", calls=calls,
+    rows = rows_from(a)
+    return dict(rows=rows, query=a.get("sql_code") or "", calls=calls, stage=stage_of(log, bool(rows)),
                 note=f"steps={steps} " + " ".join(str(a.get(k))[:200] for k in ("clarification", "message", "error") if a.get(k)))
