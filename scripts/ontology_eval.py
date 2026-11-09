@@ -121,11 +121,20 @@ def main():
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--only", default="")
+    ap.add_argument("--verify-freeze", default="", help="FREEZE.json {files: {path: sha256}, authoring_minutes, frozen_at}: refuse to run if any frozen semantic-model file changed")
     ap.add_argument("--gold-specs", default="", help="JSON {id: spec | {inexpressible: reason}} for Path B, or the word 'sql' to use each question's own SQL")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
+    freeze = None
+    if args.verify_freeze:
+        freeze = json.load(open(args.verify_freeze))
+        changed = [p for p, h in freeze["files"].items() if hashlib.sha256(open(os.path.join(REPO, p), "rb").read()).hexdigest() != h]
+        if changed:
+            sys.exit(f"FAIL ontology-eval: frozen files changed after the freeze: {changed}")
+        print(f"freeze verified: {len(freeze['files'])} files unchanged since {freeze.get('frozen_at')}, authoring {freeze.get('authoring_minutes')} min", flush=True)
     adapter = load_adapter(args.adapter)
     meta = run_metadata(args.adapter, adapter, args)
+    meta["freeze"] = dict(frozen_at=freeze.get("frozen_at"), authoring_minutes=freeze.get("authoring_minutes"), files=len(freeze["files"])) if freeze else "not frozen"
     print("METADATA " + json.dumps(meta), flush=True)
     if hasattr(adapter, "setup"):
         adapter.setup()
