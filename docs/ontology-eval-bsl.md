@@ -14,12 +14,44 @@ image=localhost/wattson-bsl:local id=b14325bbbf39674ef064a7c2802747710818c777312
 --- rootless, offline run (--network=none, uid/gid mapped to the invoking user)
 uid=1000 machine=aarch64 interfaces=lo 
 --- licence file /usr/local/lib/python3.12/site-packages/boring_semantic_layer-0.3.18.dist-info/licenses/LICENSE
-c851323dd2eb05f6a1a25cd7107de4d3260aacbf4ed5739ff656abee440068a3  .../LICENSE
-MIT License  Copyright (c) 2025 boringdata  Permission is hereby granted, free of charge, ... (first 12 lines)
+c851323dd2eb05f6a1a25cd7107de4d3260aacbf4ed5739ff656abee440068a3  /usr/local/lib/python3.12/site-packages/boring_semantic_layer-0.3.18.dist-info/licenses/LICENSE
+MIT License
+
+Copyright (c) 2025 boringdata
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
 --- pinned dependencies: pip freeze
-atpublic==9.0.0 attrs==26.1.0 boring-semantic-layer==0.3.18 duckdb==2.0.0 ibis-framework==11.0.0 markdown-it-py==4.2.0 mdurl==0.1.2 numpy==2.5.4 packaging==26.3 pandas==2.3.3 parsy==2.2 pyarrow==26.0.1 pyarrow-hotfix==0.7 Pygments==2.21.0 python-dateutil==4.0.0 pytz==2026.6 PyYAML==6.0.3 returns==0.30.0 rich==15.0.0 sqlglot==30.30.0 toolz==1.2.0 typing_extensions==4.16.0 tzdata==2026.6
+atpublic==9.0.0
+attrs==26.1.0
+boring-semantic-layer==0.3.18
+duckdb==2.0.0
+ibis-framework==11.0.0
+markdown-it-py==4.2.0
+mdurl==0.1.2
+numpy==2.5.4
+packaging==26.3
+pandas==2.3.3
+parsy==2.2
+pyarrow==26.0.1
+pyarrow-hotfix==0.7
+Pygments==2.21.0
+python-dateutil==4.0.0
+pytz==2026.6
+PyYAML==6.0.3
+returns==0.30.0
+rich==15.0.0
+sqlglot==30.30.0
+toolz==1.2.0
+typing_extensions==4.16.0
+tzdata==2026.6
 ```
-(The file in /tmp/rv/eval holds the licence head and the freeze list in full; the two lines above are condensed for width.)
 
 ## Install effort
 - `podman build -f benchmarks/ontology/bsl/Containerfile .`: 21 s wall (pip over network, warm base image); image 576 MB (576,097,332 bytes), arm64. Run with `--network=none`, data mounted read-only at `/nemosis`.
@@ -37,7 +69,7 @@ SUMMARY {"adapter": "adapter_bsl.py", "questions": 10, "repeats": 3, "accuracy_p
 ```
 Coverage 0.6 (6 of 10 answered), conditional accuracy 0.5 (3 correct of 6 answered). Not a single accuracy number: capability by dimension is above.
 
-Run 1 (same files but `max_tokens` 3000): 2/10 correct per repeat, 6-8 refusals, because the reasoning model exhausted the budget and returned empty content on M5, M6, M9 and A3, A6 (the adversarial "passes" there were empty replies, not reasoned refusals). The adapter was changed to 8000 tokens and records `finish_reason`; run 2 is the one reported. Nothing was a harness error (0 `error` outcomes in both runs). Run 2 overlapped the period when another agent's probe blocked llama-swap? Not established: the run started after the coordinator's notice; no 499/timeouts appear (0 error outcomes) and per-question latencies are nearly identical across the three repeats.
+Run 1 (same files but `max_tokens` 3000): 2/10 correct per repeat, 6-8 refusals, because the reasoning model exhausted the budget and returned empty content on M5, M6, M9 and A3, A6 (the adversarial "passes" there were empty replies, not reasoned refusals). The adapter was changed to 8000 tokens and records `finish_reason`; run 2 is the one reported. Nothing was a harness error (0 `error` outcomes in both runs). Re the llama-swap blockage notice: run 2 started after the notice, has 0 error outcomes (no 499/timeouts), and per-question latencies are nearly identical across its three repeats; run 1 (before the notice was received) was re-run in full as run 2.
 
 ## Per-question results (run 2, 3 repeats, identical across repeats)
 | Q | shape | outcome x3 | failure layer (harness) | note |
