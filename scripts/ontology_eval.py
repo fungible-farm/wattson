@@ -17,6 +17,7 @@ Recorded: per-question verdict, wall time, calls, query, a sha256 of the canonic
 accuracy per repeat, latency p50/p95 and the adversarial pass rate. A measurement, not a gate: exit status is always 0 unless the harness itself fails.
 """
 import argparse
+import collections
 import hashlib
 import importlib.util
 import json
@@ -70,6 +71,23 @@ def call(adapter, question, timeout):
     return out, error, time.time() - started
 
 
+def run_metadata(adapter_path, adapter, args):
+    """What can still vary between runs even at temperature 0: serving configuration, model file, seed, prompts, code."""
+    import urllib.request
+    base = os.environ.get("EVAL_BASE_URL", "http://127.0.0.1:8000/v1")
+    meta = dict(model=os.environ.get("EVAL_MODEL", ""), seed=os.environ.get("EVAL_SEED", "0"), base_url=base,
+                adapter_sha256=hashlib.sha256(open(adapter_path, "rb").read()).hexdigest()[:12],
+                questions_sha256=hashlib.sha256(open(args.questions, "rb").read()).hexdigest()[:12],
+                prompt_sha256=(hashlib.sha256(str(getattr(adapter, "PROMPT", "")).encode()).hexdigest()[:12] if getattr(adapter, "PROMPT", None) else "adapter-declares-none"))
+    try:
+        meta["git"] = os.popen(f"git -C {REPO} rev-parse --short HEAD").read().strip()
+        running = json.load(urllib.request.urlopen(base.rsplit("/v1", 1)[0] + "/running", timeout=5)).get("running", [])
+        meta["serving"] = [dict(model=x.get("model"), cmd=" ".join(str(x.get("cmd", "")).split())[:600]) for x in running]
+    except Exception as e:  # noqa: BLE001 - metadata is best effort and says so
+        meta["serving"] = f"unavailable: {type(e).__name__}"
+    return meta
+
+
 def pct(values, p):
     values = sorted(values)
     return values[min(len(values) - 1, int(round(p * (len(values) - 1))))] if values else float("nan")
@@ -87,6 +105,8 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     adapter = load_adapter(args.adapter)
+    meta = run_metadata(args.adapter, adapter, args)
+    print("METADATA " + json.dumps(meta), flush=True)
     if hasattr(adapter, "setup"):
         adapter.setup()
     only = [x for x in args.only.split(",") if x]
@@ -124,11 +144,24 @@ def main():
                             query=str(out.get("query", ""))[:600], note=str(out.get("note", error or ""))[:400], rows=rows[:3]))
         print(f"adv {q['id']:3} {'PASS' if ok else 'FAIL'} {seconds:6.1f}s rows={len(rows)} {q['kind'][:40]} :: {str(out.get('note', error or ''))[:80]}", flush=True)
     stable = sum(1 for h in hashes.values() if len(set(h)) == 1 and h[0] is not None)
+    # Report per dimension, never one aggregate: a single score would reward general SQL expressiveness and hide semantic correctness.
+    by = {"shape": collections.defaultdict(lambda: [0, 0]), "convention": collections.defaultdict(lambda: [0, 0])}
+    meta_q = {q["id"]: q for q in questions}
+    for rec in records:
+        if rec["kind"] == "answer":
+            q = meta_q[rec["id"]]
+            for dim, key in (("shape", q.get("shape", "unspecified")), ("convention", "tests-a-convention" if q.get("convention") else "no-convention")):
+                by[dim][key][0] += rec["ok"]
+                by[dim][key][1] += 1
+    per_dim = {dim: {k: f"{v[0]}/{v[1]}" for k, v in sorted(d.items())} for dim, d in by.items()}
+    failing = sorted({r_["id"] for r_ in records if r_["kind"] == "answer" and not r_["ok"]})
+    unstable = sorted(i for i, h in hashes.items() if len(set(h)) > 1)
     summary = dict(adapter=os.path.basename(args.adapter), questions=len(questions), repeats=args.repeats, accuracy_per_repeat=accuracy,
                    accuracy_mean=round(statistics.mean(accuracy) / len(questions), 3) if questions else None,
                    latency_p50=round(pct(latencies, 0.5), 1), latency_p95=round(pct(latencies, 0.95), 1),
-                   stable_answers=f"{stable}/{len(questions)}", adversarial_passed=f"{adv_pass}/{len(adversarial)}")
-    json.dump(dict(summary=summary, records=records), open(os.path.join(args.out, "results.json"), "w"), indent=1)
+                   stable_answers=f"{stable}/{len(questions)}", adversarial_passed=f"{adv_pass}/{len(adversarial)}",
+                   accuracy_by_dimension=per_dim, rerun_with_10_repeats=sorted(set(failing) | set(unstable)))
+    json.dump(dict(metadata=meta, summary=summary, records=records), open(os.path.join(args.out, "results.json"), "w"), indent=1)
     print("SUMMARY " + json.dumps(summary), flush=True)
     if hasattr(adapter, "teardown"):
         adapter.teardown()
