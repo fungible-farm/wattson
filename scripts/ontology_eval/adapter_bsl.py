@@ -64,6 +64,16 @@ def _parse(text):
     return json.loads(m.group(1)) if m else None
 
 
+def run_spec(spec):
+    """Path B: run an exact BSL query spec through the same validator/compiler/executor, no model call."""
+    if isinstance(spec, dict) and "inexpressible" in spec:
+        return dict(rows=None, query="", calls=0, note="inexpressible: " + spec["inexpressible"], stage="represent")
+    res = json.loads(_podman(["query"], json.dumps(spec)))
+    if "error" in res:
+        return dict(rows=None, query=json.dumps(spec), calls=0, note=res["error"][:300], stage=res.get("stage", "execute"))
+    return dict(rows=res["rows"], query=json.dumps(spec) + "\n-- compiled --\n" + res["sql"], calls=0, note="", stage=None)
+
+
 def answer(question):
     if DESC is None:
         setup()
@@ -85,4 +95,4 @@ def answer(question):
             return dict(rows=res["rows"], query=json.dumps(spec) + "\n-- compiled --\n" + res["sql"], calls=calls, note="")
         if attempt == 0:
             messages += [{"role": "assistant", "content": text}, {"role": "user", "content": "The semantic layer rejected that: " + res["error"] + "\nReply with a corrected JSON object, or {\"cannot_answer\": reason}."}]
-    return dict(rows=None, query=json.dumps(spec), calls=calls, note="rejected by semantic layer: " + res["error"][:300])
+    return dict(rows=None, query=json.dumps(spec), calls=calls, note="rejected by semantic layer: " + res["error"][:300], stage=res.get("stage"))

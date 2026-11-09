@@ -66,7 +66,7 @@ def check_filter(f, allowed, errors):
 def run(models, spec):
     name = spec.get("model")
     if name not in models:
-        return {"error": f"unknown model {name!r}; models: {sorted(models)}"}
+        return {"error": f"unknown model {name!r}; models: {sorted(models)}", "stage": "represent"}
     m = models[name]
     dims, meas = set(m.get_dimensions()), set(m.get_measures())
     allowed = dims | meas | set(raw_columns(m))
@@ -89,10 +89,16 @@ def run(models, spec):
     if limit is not None and (not isinstance(limit, int) or limit < 1 or limit > 1000):
         errors.append("limit must be an integer 1..1000")
     if errors:
-        return {"error": "; ".join(errors)}
-    q = m.query(dimensions=d, measures=ms, filters=filters, order_by=order or None, limit=limit)
-    sql = ibis.to_sql(q.to_untagged(), dialect="duckdb")
-    df = q.execute()
+        return {"error": "; ".join(errors), "stage": "represent"}
+    try:
+        q = m.query(dimensions=d, measures=ms, filters=filters, order_by=order or None, limit=limit)
+        sql = ibis.to_sql(q.to_untagged(), dialect="duckdb")
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {str(e)[:400]}", "stage": "compile"}
+    try:
+        df = q.execute()
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {str(e)[:400]}", "stage": "execute", "sql": sql}
     return {"columns": list(df.columns), "rows": json.loads(df.to_json(orient="values", date_format="iso")), "sql": sql}
 
 
@@ -104,4 +110,4 @@ if __name__ == "__main__":
         try:
             print(json.dumps(run(models, json.loads(sys.stdin.read()))))
         except Exception as e:  # noqa: BLE001
-            print(json.dumps({"error": f"{type(e).__name__}: {str(e)[:400]}"}))
+            print(json.dumps({"error": f"{type(e).__name__}: {str(e)[:400]}", "stage": "execute"}))
