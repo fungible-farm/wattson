@@ -19,7 +19,7 @@ PROMPT = ("You answer questions about electricity-market data by writing ONE rea
 
 
 def answer(question):
-    body = json.dumps({"model": MODEL, "temperature": 0, "max_tokens": 1500, "messages": [{"role": "user", "content": PROMPT + question}]}).encode()
+    body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")), "max_tokens": 1500, "messages": [{"role": "user", "content": PROMPT + question}]}).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", data=body, headers={"content-type": "application/json"})
     text = json.load(urllib.request.urlopen(req, timeout=280))["choices"][0]["message"].get("content") or ""
     if "CANNOT_ANSWER" in text:
@@ -30,3 +30,9 @@ def answer(question):
         return dict(rows=None, query=sql, calls=1, note="not a SELECT; refused to execute")
     r = arm1.run_sql(sql)
     return dict(rows=r.get("rows"), query=sql, calls=1, note=r.get("error", ""))
+
+
+def run_spec(sql):
+    """Path B for plain text-to-SQL: the gold SQL goes straight to the read-only executor (checks the harness and executor, no model)."""
+    r = arm1.run_sql(sql)
+    return dict(rows=r.get("rows"), query=sql, calls=0, note=r.get("error", ""), stage="execute" if "error" in r else None)
