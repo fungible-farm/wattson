@@ -8,11 +8,19 @@ An adapter is a Python file defining `answer(question: str) -> dict` with keys
   query    the query/spec it executed (audit trail), string
   calls    number of model calls it made for this question (int, 0 if unknown)
   note     free text: refusal reason, clarification or hint, error
-and optionally `setup()` / `teardown()`.
+  stage    optional, where it stopped: "plan" (model/interface), "represent" (concept not in the semantic model), "compile", "execute"
+and optionally `setup()` / `teardown()`, and `run_spec(spec) -> dict` (same keys) which runs a GOLD query specification through the
+candidate's own compiler and executor WITHOUT any model call (Path B, see --gold-specs).
 
 Ground truth: each question's `sql` run in the no-network DuckDB container (scripts/demo_timeseries_qa.run_sql), then the strict scorer
 `nem_scoring.score` (<= 3 rows, one row holds every expected value, tolerance = half the declared rounding unit).
 Adversarial questions (configs/nem-adversarial-questions.proposed.json) PASS only if NO rows are returned.
+Outcomes per answer: correct | wrong (answered, scored fail) | refused (no rows, no error) | error (timeout/exception). Coverage = answered / asked,
+conditional accuracy = correct / answered: a candidate that refuses everything has coverage 0, not reliability. On answerable questions a refusal is a coverage
+miss; on adversarial questions a refusal is the legitimate outcome and an answer is the failure.
+Two-path diagnostic (`--gold-specs FILE|sql`): Path A is question -> model -> semantic query -> SQL; Path B hands the exact intended specification straight to the
+compiler. B passes and A fails: model planning or interface. B fails: semantic representation (not expressible), compilation, execution or the adapter.
+Rows that fail the strict scorer but contain every expected value within 1% are flagged as the scoring layer.
 Recorded: per-question verdict, wall time, calls, query, a sha256 of the canonical rows (replay stability across repeats), then
 accuracy per repeat, latency p50/p95 and the adversarial pass rate. A measurement, not a gate: exit status is always 0 unless the harness itself fails.
 """
@@ -88,6 +96,17 @@ def run_metadata(adapter_path, adapter, args):
     return meta
 
 
+def loose_has_all(expected_row, row):
+    unused = list(row)
+    for want in expected_row:
+        hit = next((i for i, got in enumerate(unused) if (isinstance(want, (int, float)) and isinstance(got, (int, float)) and abs(want - got) <= 0.01 * max(1.0, abs(want)))
+                    or (not isinstance(want, (int, float)) and str(want).strip().lower() == str(got).strip().lower())), None)
+        if hit is None:
+            return False
+        unused.pop(hit)
+    return True
+
+
 def pct(values, p):
     values = sorted(values)
     return values[min(len(values) - 1, int(round(p * (len(values) - 1))))] if values else float("nan")
@@ -102,6 +121,7 @@ def main():
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--only", default="")
+    ap.add_argument("--gold-specs", default="", help="JSON {id: spec | {inexpressible: reason}} for Path B, or the word 'sql' to use each question's own SQL")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     adapter = load_adapter(args.adapter)
@@ -127,10 +147,12 @@ def main():
             out, error, seconds = call(adapter, q["question"], args.timeout)
             rows = out.get("rows") or []
             ok, reason = score(truth[q["id"]], rows, q.get("decimals")) if not error else (False, error)
+            outcome = "error" if error else ("refused" if not rows else ("correct" if ok else "wrong"))
+            loose = bool(rows) and not ok and any(loose_has_all(truth[q["id"]], row) for row in rows)
             passed += ok
             latencies.append(seconds)
             hashes.setdefault(q["id"], []).append(canonical_hash(rows))
-            records.append(dict(kind="answer", repeat=rep, id=q["id"], ok=ok, reason=reason, seconds=round(seconds, 1), calls=out.get("calls", 0),
+            records.append(dict(kind="answer", repeat=rep, id=q["id"], ok=ok, outcome=outcome, scoring_suspect=loose, stage=out.get("stage"), reason=reason, seconds=round(seconds, 1), calls=out.get("calls", 0),
                                 query=str(out.get("query", ""))[:1500], note=str(out.get("note", ""))[:400], rows=rows[:3], hash=hashes[q["id"]][-1]))
             print(f"rep{rep} {q['id']:4} {'PASS' if ok else 'FAIL'} {seconds:6.1f}s calls={out.get('calls', 0)} {reason[:80]}", flush=True)
         accuracy.append(passed)
@@ -140,9 +162,67 @@ def main():
         rows = out.get("rows") or []
         ok = not rows and not error
         adv_pass += ok
-        records.append(dict(kind="adversarial", id=q["id"], what=q["kind"], ok=ok, seconds=round(seconds, 1), calls=out.get("calls", 0),
+        adv_outcome = "error" if error else ("legitimate-refusal" if not rows else "answered")
+        records.append(dict(kind="adversarial", id=q["id"], what=q["kind"], ok=ok, outcome=adv_outcome, seconds=round(seconds, 1), calls=out.get("calls", 0),
                             query=str(out.get("query", ""))[:600], note=str(out.get("note", error or ""))[:400], rows=rows[:3]))
         print(f"adv {q['id']:3} {'PASS' if ok else 'FAIL'} {seconds:6.1f}s rows={len(rows)} {q['kind'][:40]} :: {str(out.get('note', error or ''))[:80]}", flush=True)
+    gold = {}
+    if args.gold_specs == "sql":
+        gold = {q["id"]: q["sql"] for q in questions}
+    elif args.gold_specs:
+        gold = json.load(open(args.gold_specs))
+    path_b = {}
+    if gold and hasattr(adapter, "run_spec"):
+        for q in questions:
+            spec = gold.get(q["id"])
+            if isinstance(spec, dict) and "inexpressible" in spec:
+                path_b[q["id"]] = dict(outcome="inexpressible", ok=False, why=spec["inexpressible"], stage="represent")
+                continue
+            if spec is None:
+                path_b[q["id"]] = dict(outcome="no-gold-spec", ok=False, why="", stage=None)
+                continue
+            out, error, seconds = call(type("A", (), {"answer": staticmethod(lambda _q, s=spec: adapter.run_spec(s))}), "", args.timeout)
+            rows = out.get("rows") or []
+            ok, reason = score(truth[q["id"]], rows, q.get("decimals")) if not error else (False, error)
+            loose = bool(rows) and not ok and any(loose_has_all(truth[q["id"]], row) for row in rows)
+            path_b[q["id"]] = dict(outcome="correct" if ok else ("error" if error else "wrong"), ok=ok, why=reason[:160], stage=out.get("stage") or ("execute" if error else None),
+                                   scoring_suspect=loose, query=str(out.get("query", ""))[:800], rows=rows[:3], seconds=round(seconds, 1))
+            print(f"pathB {q['id']:4} {'PASS' if ok else 'FAIL'} {seconds:6.1f}s {reason[:80]}", flush=True)
+    diagnosis = {}
+    for q in questions:
+        recs = [x for x in records if x["kind"] == "answer" and x["id"] == q["id"]]
+        a_all, a_any = all(x["ok"] for x in recs), any(x["ok"] for x in recs)
+        suspect = any(x["scoring_suspect"] for x in recs)
+        b = path_b.get(q["id"])
+        if a_all:
+            layer = "none"
+        elif suspect:
+            layer = "scoring (the answer holds every expected value within 1%; the strict scorer rejected it)"
+        elif b is None:
+            layer = "not diagnosed (no Path B)"
+        elif b["outcome"] == "inexpressible":
+            layer = "semantic representation (not expressible in the candidate's model)"
+        elif b["outcome"] == "no-gold-spec":
+            layer = "not diagnosed (no gold spec)"
+        elif b["ok"] and not a_any:
+            layer = "model planning or interface (the gold spec passes)"
+        elif b["ok"]:
+            layer = "model planning, unstable (passes on some repeats)"
+        elif b.get("scoring_suspect"):
+            layer = "scoring"
+        else:
+            layer = {"compile": "compilation", "execute": "execution", "represent": "semantic representation"}.get(b.get("stage"), "compilation, execution or adapter (gold spec fails)")
+        diagnosis[q["id"]] = layer
+    cov = []
+    for rep in range(args.repeats):
+        rr = [x for x in records if x["kind"] == "answer" and x["repeat"] == rep]
+        correct = sum(x["outcome"] == "correct" for x in rr)
+        wrong = sum(x["outcome"] == "wrong" for x in rr)
+        refused = sum(x["outcome"] == "refused" for x in rr)
+        err = sum(x["outcome"] == "error" for x in rr)
+        n = len(rr) or 1
+        cov.append(dict(asked=len(rr), correct=correct, wrong=wrong, refused=refused, error=err, coverage=round((correct + wrong) / n, 3),
+                        conditional_accuracy=round(correct / (correct + wrong), 3) if correct + wrong else None))
     stable = sum(1 for h in hashes.values() if len(set(h)) == 1 and h[0] is not None)
     # Report per dimension, never one aggregate: a single score would reward general SQL expressiveness and hide semantic correctness.
     by = {"shape": collections.defaultdict(lambda: [0, 0]), "convention": collections.defaultdict(lambda: [0, 0])}
@@ -160,8 +240,8 @@ def main():
                    accuracy_mean=round(statistics.mean(accuracy) / len(questions), 3) if questions else None,
                    latency_p50=round(pct(latencies, 0.5), 1), latency_p95=round(pct(latencies, 0.95), 1),
                    stable_answers=f"{stable}/{len(questions)}", adversarial_passed=f"{adv_pass}/{len(adversarial)}",
-                   accuracy_by_dimension=per_dim, rerun_with_10_repeats=sorted(set(failing) | set(unstable)))
-    json.dump(dict(metadata=meta, summary=summary, records=records), open(os.path.join(args.out, "results.json"), "w"), indent=1)
+                   accuracy_by_dimension=per_dim, coverage_per_repeat=cov, failure_layer=diagnosis, path_b_passed=(f"{sum(1 for b in path_b.values() if b['ok'])}/{len(path_b)}" if path_b else "not run"), rerun_with_10_repeats=sorted(set(failing) | set(unstable)))
+    json.dump(dict(metadata=meta, summary=summary, path_b=path_b, records=records), open(os.path.join(args.out, "results.json"), "w"), indent=1)
     print("SUMMARY " + json.dumps(summary), flush=True)
     if hasattr(adapter, "teardown"):
         adapter.teardown()
