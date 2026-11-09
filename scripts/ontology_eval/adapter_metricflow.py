@@ -62,13 +62,15 @@ def setup():
             if d.get("description"):
                 lines.append(f"DIMENSION NOTE {d['name']} ({sm['name']}): {d['description']}")
     MODEL_TEXT = "\n".join(lines)
+    global PROMPT
+    PROMPT = PROMPT_HEAD + MODEL_TEXT
 
 
 def teardown():
     sh("podman", "rm", "-f", NAME)
 
 
-PROMPT = ("You query an electricity-market semantic layer (MetricFlow). You cannot write SQL. Pick metrics and group-by names from the semantic model below and reply with ONLY one JSON object:\n"
+PROMPT_HEAD = ("You query an electricity-market semantic layer (MetricFlow). You cannot write SQL. Pick metrics and group-by names from the semantic model below and reply with ONLY one JSON object:\n"
           '{"metrics": [names], "group_by": [names], "where": "<MetricFlow where string or empty>", "order_by": [names, prefix - for descending], "limit": <int or null>}\n'
           'or, if the question cannot be answered from this semantic model, is ambiguous, asks to change data, or cannot be expressed with metrics, group-bys, filters, ordering and a limit alone:\n'
           '{"cannot_answer": "<reason>"}\n'
@@ -76,9 +78,12 @@ PROMPT = ("You query an electricity-market semantic layer (MetricFlow). You cann
           "order_by may only name metrics or group_by names already selected. A metric is aggregated per group; there are no sub-queries, ranking inside a filter, or per-row comparisons between tables.\n\n")
 
 
+PROMPT = PROMPT_HEAD  # setup() extends it with the generated semantic-model text so the recorded hash covers what the model sees
+
+
 def ask(question):
-    body = json.dumps({"model": MODEL, "temperature": 0, "max_tokens": 3000,
-                       "messages": [{"role": "user", "content": PROMPT + MODEL_TEXT + "\n\nQuestion: " + question}]}).encode()
+    body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")), "max_tokens": 3000,
+                       "messages": [{"role": "user", "content": PROMPT + "\n\nQuestion: " + question}]}).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", data=body, headers={"content-type": "application/json"})
     text = json.load(urllib.request.urlopen(req, timeout=250))["choices"][0]["message"].get("content") or ""
     m = re.search(r"\{.*\}", text, re.S)
