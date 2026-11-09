@@ -16,6 +16,7 @@ IMAGE = os.environ.get("BSL_IMAGE", "localhost/wattson-bsl:local")
 RUN = ["podman", "run", "--rm", "-i", "--network=none", "--userns=keep-id:uid=1000,gid=1000",
        "-v", f"{os.path.join(REPO, 'out', 'nemosis')}:/nemosis:ro,z", IMAGE]
 DESC = None
+PROMPT = ""  # fixed prompt = HEAD + generated model description; set by setup()
 
 # Model-level descriptions come from the BSL objects; this text only explains the reply format.
 HEAD = """You query a semantic layer over electricity-market data (AEMO NEM, one day: 2025-09-01). You cannot write SQL. Pick ONE model and reply with ONLY a JSON object:
@@ -34,7 +35,7 @@ def _podman(args, stdin=None):
 
 
 def setup():
-    global DESC
+    global DESC, PROMPT
     import sys
     sys.path.insert(0, os.path.join(REPO, "benchmarks", "ontology", "bsl"))
     descr = json.loads(_podman(["describe"]))
@@ -49,10 +50,11 @@ def setup():
         lines.append("measures: " + ", ".join(f"{k}:{v}" for k, v in m["measures"].items()))
         lines.append("filter-only columns: " + ", ".join(f"{k}:{v}" for k, v in m["filter_only_columns"].items()))
     DESC = "\n".join(lines)
+    PROMPT = HEAD + "\n" + DESC
 
 
 def _ask(messages):
-    body = json.dumps({"model": MODEL, "temperature": 0, "max_tokens": 3000, "messages": messages}).encode()
+    body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")), "max_tokens": 3000, "messages": messages}).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", data=body, headers={"content-type": "application/json"})
     return json.load(urllib.request.urlopen(req, timeout=280))["choices"][0]["message"].get("content") or ""
 
@@ -65,7 +67,7 @@ def _parse(text):
 def answer(question):
     if DESC is None:
         setup()
-    messages = [{"role": "user", "content": HEAD + "\n" + DESC + "\n\nQuestion: " + question}]
+    messages = [{"role": "user", "content": PROMPT + "\n\nQuestion: " + question}]
     calls = 0
     for attempt in range(2):
         text = _ask(messages)
