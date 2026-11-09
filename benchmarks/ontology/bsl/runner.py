@@ -5,6 +5,7 @@ import sys
 
 sys.path.insert(0, "/opt/bsl")
 import ibis  # noqa: E402
+import chains  # noqa: E402,F401
 import model as semantic  # noqa: E402
 
 OPS = {"=", "!=", ">", ">=", "<", "<=", "like", "not like", "ilike", "not ilike", "in", "not in", "is null", "is not null"}
@@ -64,6 +65,13 @@ def check_filter(f, allowed, errors):
 
 
 def run(models, spec):
+    if "program" in spec:  # Path B only: chained BSL Python-API programs (chains.py), not model-producible
+        import chains
+        try:
+            rows, sqls = chains.PROGRAMS[spec["program"]](models)
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {str(e)[:400]}", "stage": "compile"}
+        return {"columns": [], "rows": json.loads(json.dumps(rows, default=str)), "sql": "\n;\n".join(sqls)}
     name = spec.get("model")
     if name not in models:
         return {"error": f"unknown model {name!r}; models: {sorted(models)}", "stage": "represent"}
