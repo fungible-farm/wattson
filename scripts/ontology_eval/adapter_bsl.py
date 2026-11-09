@@ -96,3 +96,6 @@ def answer(question):
         if attempt == 0:
             messages += [{"role": "assistant", "content": text}, {"role": "user", "content": "The semantic layer rejected that: " + res["error"] + "\nReply with a corrected JSON object, or {\"cannot_answer\": reason}."}]
     return dict(rows=None, query=json.dumps(spec), calls=calls, note="rejected by semantic layer: " + res["error"][:300], stage=res.get("stage"))
+
+
+setup()  # build PROMPT at import so the harness can hash it
