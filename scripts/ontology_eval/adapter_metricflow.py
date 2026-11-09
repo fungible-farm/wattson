@@ -83,7 +83,7 @@ PROMPT = PROMPT_HEAD  # setup() extends it with the generated semantic-model tex
 
 
 def ask(question):
-    body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")), "max_tokens": 3000,
+    body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")), "max_tokens": 8000,
                        "messages": [{"role": "user", "content": PROMPT + "\n\nQuestion: " + question}]}).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", data=body, headers={"content-type": "application/json"})
     text = json.load(urllib.request.urlopen(req, timeout=250))["choices"][0]["message"].get("content") or ""
