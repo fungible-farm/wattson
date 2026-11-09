@@ -30,3 +30,9 @@ def answer(question):
         return dict(rows=None, query=sql, calls=1, note="not a SELECT; refused to execute")
     r = arm1.run_sql(sql)
     return dict(rows=r.get("rows"), query=sql, calls=1, note=r.get("error", ""))
+
+
+def run_spec(sql):
+    """Path B for plain text-to-SQL: the gold SQL goes straight to the read-only executor (checks the harness and executor, no model)."""
+    r = arm1.run_sql(sql)
+    return dict(rows=r.get("rows"), query=sql, calls=0, note=r.get("error", ""), stage="execute" if "error" in r else None)
