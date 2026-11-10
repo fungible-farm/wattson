@@ -28,3 +28,23 @@ CAVEATS (why this is weaker evidence than the malloy arm's log):
 - Chain-of-thought for the gold specs is not recoverable from mtimes. gold-specs.json carries only its own _readme
   claim (plans written from the question text plus the views.sql column comments, never from model output); mtime alone
   cannot confirm that, so treat the Path B provenance claim for this arm as asserted, not evidenced.
+
+2026-11-10T03:47Z (refreeze, supersedes the tag freeze/decomp) — first dev run of this arm and the defect it found.
+The first dev run (--repeats 3 over the 10 development questions) was killed at ~10 minutes, in rep2 of 3. rep0 scored
+1/10 correct: nine of ten questions returned 'no rows' at a uniform ~48 s each, the flat latency being the signature of a
+fixed ceiling rather than real planning work. Cause, measured from the run: scripts/ontology_eval/adapter_decomp.py _chat
+sent max_tokens 2000, and the reasoning model consumed that budget thinking and returned empty content, so parse_plan saw an
+empty reply and every one of those nine failed at the plan stage. This supersedes the caveat above that "this arm has no
+logged dev run" — a run exists; its 1/10 is a token-budget artifact, not a score for the candidate.
+Fix applied (2026-11-10T03:47Z, this commit): max_tokens 2000 -> 8000 and urlopen timeout 280 -> 290 — the same defect the
+metricflow (3000 -> 8000), bsl (3000 -> 8000) and malloy (2500 -> 8000) arms had already fixed the same way. _chat now also
+records finish_reason in the module-level LAST_FINISH, and answer() returns an explicit note 'empty reply,
+finish_reason=length (model budget exhausted)' when the reply is empty and finish_reason was 'length', instead of the
+misleading 'no usable plan (no JSON object in the reply)'. Model, prompt, views.sql, decomp_setup.py and gold-specs.json are
+unchanged; FREEZE.json now lists the new sha256 for scripts/ontology_eval/adapter_decomp.py (old
+281a2bace0f7da061f618bc975c8f5a79ed41a55b2ce613a3571c1fe91ea076a -> new
+4f088674c60c8e3fb93d0497a1553f81395b244488f50f9bd3a1d0bd48fb6838). The tag freeze/decomp points at the 2000-token adapter and
+is superseded: the held-out run must use freeze/decomp2, since --verify-freeze compares the listed hashes against the working
+tree. Post-fix dev rerun numbers are not recorded here yet; --selftest is unchanged by the fix (same two pre-existing
+parse_plan assertion failures in the refuse/clarify cases before and after — the test asserts parse_plan returns None for
+those, while answer() is what turns a refuse/clarify dict into a note).

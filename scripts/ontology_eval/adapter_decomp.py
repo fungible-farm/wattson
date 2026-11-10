@@ -22,6 +22,7 @@ BASE = os.environ.get("EVAL_BASE_URL", "http://127.0.0.1:8000/v1")
 MODEL = os.environ.get("EVAL_MODEL", "qwen3.8-flash-next")
 MAX_STEPS = 4
 VIEW_DOC_MAX_CHARS = 6000
+LAST_FINISH = None  # finish_reason of the most recent _chat call (set in _chat)
 
 _V = None  # view -> [(column, type, comment)]
 
@@ -267,12 +268,15 @@ def execute(spec, allowed_views):
 
 # ---------------------------------------------------------------- model call
 def _chat(prompt):
+    """One plan call. LAST_FINISH records the finish_reason so answer() can tell an empty reply from a truncated one."""
+    global LAST_FINISH
     body = json.dumps({"model": MODEL, "temperature": 0, "seed": int(os.environ.get("EVAL_SEED", "0")),
-                       "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]}).encode()
+                       "max_tokens": 8000, "messages": [{"role": "user", "content": prompt}]}).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", data=body,
                                  headers={"content-type": "application/json"})
-    text = json.load(urllib.request.urlopen(req, timeout=280))["choices"][0]["message"].get("content") or ""
-    return text
+    choice = json.load(urllib.request.urlopen(req, timeout=290))["choices"][0]
+    LAST_FINISH = choice.get("finish_reason")
+    return choice["message"].get("content") or ""
 
 
 def parse_plan(text):
@@ -305,6 +309,9 @@ def answer(question):
     prompt = plan_prompt(question)
     text = _chat(prompt)
     calls = 1
+    if not text.strip() and LAST_FINISH == "length":
+        return dict(rows=None, query="", calls=calls, stage="plan",
+                    note="empty reply, finish_reason=length (model budget exhausted)")
     spec, perr = parse_plan(text)
     if perr:
         return dict(rows=None, query="", calls=calls, note=f"no usable plan ({perr}): {text.strip()[:240]}",
