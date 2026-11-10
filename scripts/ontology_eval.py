@@ -121,6 +121,7 @@ def main():
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--only", default="")
+    ap.add_argument("--vary-seed", action="store_true", help="use seed = EVAL_SEED + repeat index, so repeats are separate samples (at temperature 0 with one seed, repeats are nearly identical)")
     ap.add_argument("--verify-freeze", default="", help="FREEZE.json {files: {path: sha256}, authoring_minutes, frozen_at}: refuse to run if any frozen semantic-model file changed")
     ap.add_argument("--gold-specs", default="", help="JSON {id: spec | {inexpressible: reason}} for Path B, or the word 'sql' to use each question's own SQL")
     args = ap.parse_args()
@@ -150,7 +151,10 @@ def main():
     print("ground truth: " + "; ".join(f"{k}={v}" for k, v in truth.items()), flush=True)
 
     records, accuracy, latencies, hashes = [], [], [], {}
+    base_seed = int(os.environ.get("EVAL_SEED", "0"))
     for rep in range(args.repeats):
+        if args.vary_seed:
+            os.environ["EVAL_SEED"] = str(base_seed + rep)
         passed = 0
         for q in questions:
             out, error, seconds = call(adapter, q["question"], args.timeout)
