@@ -1,0 +1,28 @@
+[Unit]
+Description=vLLM 256K + MTP + LMCache single-container (Qwen3.8-27B BF16)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=localhost/vllm-lmcache:gb10
+ContainerName=llama-vllm-27b
+Network=host
+AddDevice=nvidia.com/gpu=all
+Entrypoint=/usr/bin/bash
+Exec=/start.sh
+Volume=%h/.local/share/llama-swap/vllm-lmcache-start.sh:/start.sh:ro,Z
+Volume=%h/.cache/huggingface:/hf:ro,Z
+Environment=HF_HOME=/hf
+Environment=HF_HUB_OFFLINE=1
+Environment=GPU_UTIL=0.60
+Environment=LMCACHE_L1_GB=24
+HealthCmd=curl -sf http://127.0.0.1:8100/health || exit 1
+HealthInterval=15s
+HealthStartPeriod=900s
+
+[Service]
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=15min
+
+# On-demand backend is managed by gb10-llama-swap.service.
